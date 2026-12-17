@@ -78,7 +78,7 @@ export const GeneralReportPdfModal: React.FC<GeneralReportPdfModalProps> = ({
       `🔴 Я должен: ${formatAmount(totalBorrowedRemaining, selectedCurrency)}\n` +
       `⚖️ Сальдо: ${netBalance >= 0 ? '+' : ''}${formatAmount(netBalance, selectedCurrency)}\n` +
       `Активных долгов: ${activeDebts.length}, Закрытых: ${settledCount}\n\n` +
-      `Сформировано через Telegram WebApp «Долги и Чеки»`;
+      `Сформировано в приложении «1000 мелочей»`;
     shareToTelegram(summaryText);
   };
 
@@ -176,7 +176,7 @@ export const GeneralReportPdfModal: React.FC<GeneralReportPdfModalProps> = ({
 
               <div className="text-right text-xs">
                 <div className="font-bold text-slate-900">Telegram WebApp</div>
-                <div className="text-slate-400 text-[11px]">«Долги и Чеки»</div>
+                <div className="text-slate-400 text-[11px]">«1000 мелочей»</div>
               </div>
             </div>
 
@@ -290,7 +290,7 @@ export const GeneralReportPdfModal: React.FC<GeneralReportPdfModalProps> = ({
             {/* Document Signature & Footer */}
             <div className="pt-4 border-t border-slate-200 flex items-center justify-between text-xs text-slate-500">
               <div>
-                <div>Сформировано автоматически в приложении «Долги и Чеки»</div>
+                <div>Сформировано автоматически в приложении «1000 мелочей»</div>
                 <div className="text-[10px] text-slate-400 mt-0.5">Всего позиций в реестре: {currencyDebts.length}</div>
               </div>
               <div className="border border-slate-300 rounded px-3 py-1.5 text-[11px] text-slate-600 font-medium bg-slate-50">

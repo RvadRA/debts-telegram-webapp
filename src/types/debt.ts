@@ -1,4 +1,4 @@
-export type DebtType = 'i_lent' | 'i_borrowed'; // 'i_lent' = Мне должны, 'i_borrowed' = Я должен
+export type DebtType = 'i_lent' | 'i_borrowed'; // 'i_lent' = Клиенты (Мне должны), 'i_borrowed' = Поставщики (Я должен)
 
 export type Currency = 'RUB' | 'USD' | 'EUR' | 'UZS' | 'KZT' | 'BYN' | 'UAH';
 
@@ -11,33 +11,55 @@ export interface CurrencyConfig {
 
 export interface Repayment {
   id: string;
+  debtId?: string;
   amount: number;
   date: string; // ISO date YYYY-MM-DD
   note?: string;
+  recordedBy?: number | null;
+  recordedByName?: string;
+  createdAt: string;
+}
+
+export interface DebtAddition {
+  id: string;
+  debtId?: string;
+  amount: number;
+  date: string; // ISO date YYYY-MM-DD
+  note?: string;
+  receiptFileId?: string;
+  recordedBy?: number | null;
+  recordedByName?: string;
   createdAt: string;
 }
 
 export interface Debt {
   id: string;
-  name: string; // Имя контакта
-  phone: string; // Номер телефона
-  amount: number; // Исходная сумма долга
+  name: string;
+  phone: string;
+  amount: number;
+  paidAmount?: number;
   currency: Currency;
-  dueDate: string; // Дата возврата YYYY-MM-DD
-  startDate: string; // Дата выдачи / займа YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  startDate: string; // YYYY-MM-DD
   type: DebtType;
-  receiptPhoto?: string; // Base64 data URL или ссылка на чек
-  receiptCaption?: string; // Описание к чеку
-  notes?: string; // Дополнительные примечания
-  repayments: Repayment[]; // История выплат
-  isSettled: boolean; // Полностью закрыт
+  direction?: 'lent' | 'borrowed';
+  receiptPhoto?: string; // Legacy fallback preview URL if needed
+  receiptFileId?: string; // Telegram file_id stored in PostgreSQL
+  receiptCaption?: string;
+  notes?: string;
+  repayments: Repayment[];
+  additions?: DebtAddition[];
+  isSettled: boolean;
+  status?: 'active' | 'paid';
   settledDate?: string;
-  isRecurring?: boolean; // Повторяющийся долг (аренда, подписка)
-  recurringInterval?: 'monthly' | 'weekly'; // Интервал повторения
-  recurringDayOfMonth?: number; // День месяца (1-31)
-  reminder24hSent?: boolean; // Отправлено ли напоминание за 24ч
-  reminderDueDaySent?: boolean; // Отправлено ли напоминание в день возврата
-  debtorTelegramId?: string; // Telegram Chat ID должника для персонального уведомления
+  isRecurring?: boolean;
+  recurringInterval?: 'monthly' | 'weekly';
+  recurringDayOfMonth?: number;
+  reminder24hSent?: boolean;
+  reminderDueDaySent?: boolean;
+  debtorTelegramId?: string;
+  createdBy?: number | null;
+  createdByName?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,12 +73,14 @@ export interface TelegramWebAppUser {
   photo_url?: string;
 }
 
+export type DebtDirectionTab = 'i_lent' | 'i_borrowed';
+export type DebtStatusFilter = 'all' | 'overdue' | 'urgent' | 'settled';
 export type DebtFilterTab = 'all' | 'i_lent' | 'i_borrowed' | 'recurring' | 'urgent' | 'overdue' | 'settled';
 
 export type DebtSortOption = 'dueDateAsc' | 'dueDateDesc' | 'amountDesc' | 'amountAsc' | 'createdAtDesc';
 
 export interface BotConfig {
-  botToken: string;
+  botToken?: string;
   chatId: string;
   autoSendIOU: boolean;
   botUsername?: string;
@@ -72,7 +96,7 @@ export type ReportFrequency = 'daily' | 'weekly' | 'off';
 export interface ReportScheduleConfig {
   frequency: ReportFrequency;
   chatId: string;
-  time: string; // HH:mm format, default '09:00'
+  time: string;
   includeSettled: boolean;
   lastSent?: string;
   autoRemind24h?: boolean;
@@ -80,9 +104,10 @@ export interface ReportScheduleConfig {
 }
 
 export interface ShopOwner {
-  id: string; // Telegram user ID / Chat ID
+  id: string;
   name: string;
+  phone?: string;
   username?: string;
-  role: 'primary' | 'secondary';
+  role: 'primary' | 'secondary' | 'owner';
   addedAt: string;
 }

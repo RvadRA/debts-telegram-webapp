@@ -1,112 +1,85 @@
 import React from 'react';
-import { Search, Bell, Plus, ShieldCheck, Sun, Moon } from 'lucide-react';
-import { TelegramWebAppUser } from '../types/debt';
+import { Sun, Moon, Settings, FileText, User } from 'lucide-react';
 import { triggerHaptic } from '../utils/telegram';
 
 interface TopBarProps {
-  user: TelegramWebAppUser;
+  ownerName?: string;
   isDark: boolean;
   onToggleTheme: () => void;
-  onOpenNewDebt: () => void;
-  onOpenBotSettings: () => void;
-  onOpenReports: () => void;
-  onOpenAccessControl: () => void;
-  ownersCount: number;
-  totalActiveCount: number;
-  hasAlerts: boolean;
-  onToggleSearch: () => void;
-  isSearchVisible: boolean;
+  onOpenGeneralPdf: () => void;
+  onOpenProfile: () => void;
+  onOpenMoreMenu: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
-  user,
+  ownerName,
   isDark,
   onToggleTheme,
-  onOpenNewDebt,
-  onOpenBotSettings,
-  onOpenReports,
-  onOpenAccessControl,
-  ownersCount,
-  totalActiveCount,
-  hasAlerts,
-  onToggleSearch,
-  isSearchVisible,
+  onOpenGeneralPdf,
+  onOpenProfile,
+  onOpenMoreMenu,
 }) => {
-  const handleNewDebt = () => {
-    triggerHaptic('impact');
-    onOpenNewDebt();
-  };
-
-  const handleSearchClick = () => {
-    triggerHaptic('selection');
-    onToggleSearch();
-  };
-
-  const handleAlertsClick = () => {
-    triggerHaptic('selection');
-    onOpenReports();
-  };
+  const shortName = ownerName ? ownerName.split(/\s+/)[0].slice(0, 12) : '';
 
   return (
-    <header className="sticky top-0 z-30 bg-slate-50/90 dark:bg-slate-950/90 backdrop-blur-md transition-colors pt-3 pb-2 px-4">
-      <div className="max-w-md mx-auto flex items-center justify-between">
-        {/* Left: Large Title "Долги" as seen in screenshot */}
-        <div className="flex items-baseline gap-2">
-          <h1 className="text-3xl font-black text-slate-900 dark:text-slate-100 tracking-tight">
-            Долги
-          </h1>
-          {ownersCount > 0 && (
-            <button
-              onClick={() => {
-                triggerHaptic('selection');
-                onOpenAccessControl();
-              }}
-              className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 transition"
-              title="Режим 2 владельцев магазина"
-            >
-              2 владельца ({ownersCount}/2)
-            </button>
-          )}
+    <header className="sticky top-0 z-30 h-14 bg-[var(--app-surface)]/90 backdrop-blur-md border-b border-slate-200/70 dark:border-slate-800/80 transition-colors">
+      <div className="max-w-5xl mx-auto h-full px-4 flex items-center justify-between gap-2">
+        <div className="text-lg font-extrabold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
+          1000 мелочей
         </div>
 
-        {/* Right Icon Actions: Search, Notification Bell with red dot, Plus CTA */}
-        <div className="flex items-center gap-2">
-          {/* Search Button */}
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={handleSearchClick}
-            className={`w-10 h-10 rounded-full flex items-center justify-center transition active:scale-95 ${
-              isSearchVisible
-                ? 'bg-blue-600 text-white'
-                : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 shadow-2xs hover:bg-slate-50'
-            }`}
-            aria-label="Поиск"
+            onClick={() => {
+              triggerHaptic('selection');
+              onOpenProfile();
+            }}
+            className="min-h-[38px] px-2.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 flex items-center gap-1.5 text-xs font-semibold transition max-w-[130px]"
+            title="Мой профиль"
+            aria-label="Мой профиль"
           >
-            <Search className="w-4 h-4 stroke-[2.3]" />
+            <User className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            {shortName && <span className="truncate">{shortName}</span>}
           </button>
 
-          {/* Notification Bell Button with Red Dot */}
           <button
             type="button"
-            onClick={handleAlertsClick}
-            className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 shadow-2xs hover:bg-slate-50 transition active:scale-95 flex items-center justify-center relative"
-            aria-label="Уведомления и автоотчеты"
-            title="Автоматические отчеты и напоминания"
+            onClick={() => {
+              triggerHaptic('light');
+              onOpenGeneralPdf();
+            }}
+            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition"
+            title="Сводный PDF отчёт"
+            aria-label="Сводный PDF отчёт"
           >
-            <Bell className="w-4 h-4 stroke-[2.2]" />
-            {hasAlerts && (
-              <span className="absolute top-2 right-2 w-2.5 h-2.5 bg-rose-500 rounded-full ring-2 ring-white dark:ring-slate-900" />
-            )}
+            <FileText className="w-4 h-4" />
           </button>
 
-          {/* Blue Circular Plus Button */}
           <button
             type="button"
-            onClick={handleNewDebt}
-            className="w-10 h-10 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center shadow-md shadow-blue-500/30 transition"
-            aria-label="Добавить долг"
+            onClick={() => {
+              triggerHaptic('selection');
+              onToggleTheme();
+            }}
+            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition"
+            title="Сменить тему"
+            aria-label="Сменить тему"
           >
-            <Plus className="w-5 h-5 stroke-[2.8]" />
+            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              onOpenMoreMenu();
+            }}
+            className="min-h-[40px] min-w-[40px] rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition"
+            title="Настройки и доступ"
+            aria-label="Настройки и доступ"
+          >
+            <Settings className="w-4 h-4" />
           </button>
         </div>
       </div>

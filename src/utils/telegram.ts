@@ -26,6 +26,8 @@ declare global {
           button_color?: string;
           button_text_color?: string;
           secondary_bg_color?: string;
+          header_bg_color?: string;
+          section_bg_color?: string;
         };
         isExpanded?: boolean;
         viewportHeight?: number;
@@ -33,6 +35,8 @@ declare global {
         ready: () => void;
         expand: () => void;
         close: () => void;
+        onEvent?: (eventType: string, callback: () => void) => void;
+        offEvent?: (eventType: string, callback: () => void) => void;
         setHeaderColor?: (color: string) => void;
         setBackgroundColor?: (color: string) => void;
         enableClosingConfirmation?: () => void;
@@ -73,12 +77,16 @@ declare global {
   }
 }
 
-export function isInsideTelegram(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.Telegram?.WebApp?.initData);
-}
-
 export function getTelegramWebApp() {
   return typeof window !== 'undefined' ? window.Telegram?.WebApp : undefined;
+}
+
+export function getTelegramInitData(): string {
+  return getTelegramWebApp()?.initData || '';
+}
+
+export function isInsideTelegram(): boolean {
+  return Boolean(getTelegramInitData());
 }
 
 export function getTelegramUser(): TelegramWebAppUser {
@@ -87,14 +95,44 @@ export function getTelegramUser(): TelegramWebAppUser {
     return tg.initDataUnsafe.user;
   }
   return {
-    first_name: 'Пользователь',
-    username: 'tg_user',
+    first_name: 'Владелец',
+    username: 'shop_owner',
   };
+}
+
+export function applyTelegramThemeParams() {
+  const tg = getTelegramWebApp();
+  if (!tg?.themeParams || typeof document === 'undefined') return;
+
+  const root = document.documentElement;
+  const p = tg.themeParams;
+  if (p.bg_color) root.style.setProperty('--tg-theme-bg-color', p.bg_color);
+  if (p.secondary_bg_color) root.style.setProperty('--tg-theme-secondary-bg-color', p.secondary_bg_color);
+  if (p.section_bg_color) root.style.setProperty('--tg-theme-section-bg-color', p.section_bg_color);
+  if (p.text_color) root.style.setProperty('--tg-theme-text-color', p.text_color);
+  if (p.hint_color) root.style.setProperty('--tg-theme-hint-color', p.hint_color);
+  if (p.link_color) root.style.setProperty('--tg-theme-link-color', p.link_color);
+  if (p.button_color) root.style.setProperty('--tg-theme-button-color', p.button_color);
+  if (p.button_text_color) root.style.setProperty('--tg-theme-button-text-color', p.button_text_color);
 }
 
 export function initTelegramApp(onThemeChange?: (isDark: boolean) => void) {
   const tg = getTelegramWebApp();
-  if (!tg) return;
+  if (!tg) return () => {};
+
+  const syncTheme = () => {
+    applyTelegramThemeParams();
+    const isDark = tg.colorScheme === 'dark';
+    if (tg.setHeaderColor) {
+      tg.setHeaderColor(tg.themeParams?.secondary_bg_color || (isDark ? '#0f172a' : '#f4f6fa'));
+    }
+    if (tg.setBackgroundColor) {
+      tg.setBackgroundColor(tg.themeParams?.bg_color || (isDark ? '#020617' : '#f4f6fa'));
+    }
+    if (onThemeChange && tg.colorScheme) {
+      onThemeChange(isDark);
+    }
+  };
 
   try {
     tg.ready();
@@ -102,20 +140,19 @@ export function initTelegramApp(onThemeChange?: (isDark: boolean) => void) {
     if (tg.enableClosingConfirmation) {
       tg.enableClosingConfirmation();
     }
-
-    if (tg.setHeaderColor) {
-      tg.setHeaderColor(tg.colorScheme === 'dark' ? '#0f172a' : '#f8fafc');
-    }
-    if (tg.setBackgroundColor) {
-      tg.setBackgroundColor(tg.colorScheme === 'dark' ? '#020617' : '#f8fafc');
-    }
-
-    if (onThemeChange && tg.colorScheme) {
-      onThemeChange(tg.colorScheme === 'dark');
-    }
+    syncTheme();
+    tg.onEvent?.('themeChanged', syncTheme);
   } catch (err) {
     console.warn('Error initializing Telegram WebApp:', err);
   }
+
+  return () => {
+    try {
+      tg.offEvent?.('themeChanged', syncTheme);
+    } catch {
+      // ignore
+    }
+  };
 }
 
 export function triggerHaptic(
@@ -134,7 +171,7 @@ export function triggerHaptic(
     } else {
       tg.HapticFeedback.impactOccurred(type);
     }
-  } catch (e) {
+  } catch {
     // Graceful fallback
   }
 }
@@ -181,7 +218,7 @@ export function hideMainButton() {
       activeMainButtonClick = null;
     }
     tg.MainButton.hide();
-  } catch (e) {
+  } catch {
     // Ignore
   }
 }
@@ -216,27 +253,46 @@ export function hideBackButton() {
       activeBackButtonClick = null;
     }
     tg.BackButton.hide();
-  } catch (e) {
+  } catch {
     // Ignore
   }
 }
 
-export function shareToTelegram(text: string, url = '') {
-  const encodedText = encodeURIComponent(text);
-  const encodedUrl = encodeURIComponent(url);
-  const shareUrl = `https://t.me/share/url?url=${encodedUrl}&text=${encodedText}`;
-
+export function openExternalUrl(url: string) {
   const tg = getTelegramWebApp();
-  if (tg?.openTelegramLink) {
-    tg.openTelegramLink(shareUrl);
-  } else {
-    window.open(shareUrl, '_blank');
+  if (url.startsWith('https://t.me/') && tg?.openTelegramLink) {
+    tg.openTelegramLink(url);
+    return;
   }
+  if (tg?.openLink) {
+    tg.openLink(url);
+    return;
+  }
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.click();
 }
 
-export function sendTelegramData(payload: unknown) {
-  const tg = getTelegramWebApp();
-  if (tg?.sendData) {
-    tg.sendData(JSON.stringify(payload));
-  }
+export function shareToTelegram(text: string, phone?: string) {
+  const digits = (phone || '').replace(/[^\d]/g, '');
+  const encodedText = encodeURIComponent(text);
+  // If debtor has phone number, open Telegram direct share; Telegram supports t.me/+phone or t.me/share/url
+  const shareUrl = digits
+    ? `https://t.me/+${digits}`
+    : `https://t.me/share/url?url=${encodeURIComponent(' ')}&text=${encodedText}`;
+  openExternalUrl(shareUrl);
+}
+
+export function shareToTelegramMessage(text: string) {
+  const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(' ')}&text=${encodeURIComponent(text)}`;
+  openExternalUrl(shareUrl);
+}
+
+export function shareToWhatsApp(text: string, phone?: string) {
+  const digits = (phone || '').replace(/[^\d]/g, '');
+  const encoded = encodeURIComponent(text);
+  const url = digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  openExternalUrl(url);
 }

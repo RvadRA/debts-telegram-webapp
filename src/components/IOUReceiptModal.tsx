@@ -19,12 +19,13 @@ import { Debt } from '../types/debt';
 import { calculateRemaining, formatAmount, formatDateDetailed, formatPhone } from '../utils/formatters';
 import { shareToTelegram, triggerHaptic } from '../utils/telegram';
 import { generatePdfFromElement } from '../utils/pdfGenerator';
+import { ReceiptImage } from './ReceiptImage';
 
 interface IOUReceiptModalProps {
   debt: Debt | null;
   isOpen: boolean;
   onClose: () => void;
-  onOpenReceipt: (photoUrl: string, caption?: string) => void;
+  onOpenReceipt: (ref: { fileId?: string; url?: string; caption?: string }) => void;
 }
 
 export const IOUReceiptModal: React.FC<IOUReceiptModalProps> = ({
@@ -65,7 +66,7 @@ export const IOUReceiptModal: React.FC<IOUReceiptModalProps> = ({
 
   const handleShare = () => {
     triggerHaptic('selection');
-    const text = `📄 Официальная расписка №${docNumber}\nСумма: ${formatAmount(debt.amount, debt.currency)}\n${isLent ? `Заемщик (Должник): ${debt.name}` : `Кредитор: ${debt.name}`}\nСрок возврата: ${formatDateDetailed(debt.dueDate)}\n${debt.isSettled ? '✅ Долг полностью закрыт' : `Остаток к возврату: ${formatAmount(remaining, debt.currency)}`}\n\nСформировано через Telegram WebApp «Долги и Чеки»`;
+    const text = `📄 Официальная расписка №${docNumber}\nМагазин «1000 мелочей»\nСумма: ${formatAmount(debt.amount, debt.currency)}\n${isLent ? `Клиент (Должник): ${debt.name}` : `Поставщик (Кредитор): ${debt.name}`}\nСрок возврата: ${formatDateDetailed(debt.dueDate)}\n${debt.isSettled ? '✅ Долг полностью закрыт' : `Остаток к возврату: ${formatAmount(remaining, debt.currency)}`}`;
     shareToTelegram(text);
   };
 
@@ -268,15 +269,26 @@ export const IOUReceiptModal: React.FC<IOUReceiptModalProps> = ({
             )}
 
             {/* Attached receipt thumbnail in document */}
-            {debt.receiptPhoto && (
+            {(debt.receiptFileId || debt.receiptPhoto) && (
               <div className="pt-2 border-t border-slate-200 space-y-1">
                 <div className="text-[11px] font-bold text-slate-800 flex items-center gap-1">
                   <Receipt className="w-3.5 h-3.5 text-emerald-600" />
                   <span>Прикрепленный кассовый чек / расписка:</span>
                 </div>
-                <div className="flex items-center gap-3 p-2 rounded-xl bg-slate-50 border border-slate-200">
-                  <img
-                    src={debt.receiptPhoto}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenReceipt({
+                      fileId: debt.receiptFileId,
+                      url: debt.receiptPhoto,
+                      caption: debt.receiptCaption || `Чек: ${debt.name}`,
+                    })
+                  }
+                  className="w-full text-left flex items-center gap-3 p-2 rounded-xl bg-slate-50 border border-slate-200 hover:bg-slate-100 transition"
+                >
+                  <ReceiptImage
+                    fileId={debt.receiptFileId}
+                    fallbackUrl={debt.receiptPhoto}
                     alt="Чек"
                     className="w-16 h-16 object-contain rounded bg-white border border-slate-200 shrink-0"
                   />
@@ -288,7 +300,7 @@ export const IOUReceiptModal: React.FC<IOUReceiptModalProps> = ({
                       Подтверждение выдачи денежных средств зафиксировано
                     </div>
                   </div>
-                </div>
+                </button>
               </div>
             )}
 
@@ -315,7 +327,7 @@ export const IOUReceiptModal: React.FC<IOUReceiptModalProps> = ({
 
             {/* Document Digital Footer */}
             <div className="pt-2 flex items-center justify-between text-[10px] text-slate-400 border-t border-slate-100">
-              <div>Документ сформирован в Telegram WebApp «Долги и Чеки»</div>
+              <div>Документ сформирован в «1000 мелочей»</div>
               <div className="font-mono">ID: {debt.id}</div>
             </div>
           </div>

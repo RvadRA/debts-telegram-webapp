@@ -1,33 +1,58 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { 
-  X, 
-  Camera, 
-  Upload, 
-  Trash2, 
-  Calendar, 
-  User, 
-  Phone, 
-  DollarSign, 
-  Receipt, 
+import {
+  X,
+  Camera,
+  Upload,
+  Trash2,
+  Calendar,
+  User,
+  Phone,
+  DollarSign,
+  Receipt,
   FileText,
   ArrowDownLeft,
   ArrowUpRight,
-  Sparkles,
   AlertCircle,
   RotateCw,
-  Bell,
-  AtSign
+  AtSign,
+  Loader2,
 } from 'lucide-react';
 import { Currency, Debt, DebtType } from '../types/debt';
-import { CURRENCIES, formatAmount } from '../utils/formatters';
-import { configureBackButton, configureMainButton, hideBackButton, hideMainButton, triggerHaptic } from '../utils/telegram';
+import { CURRENCIES } from '../utils/formatters';
+import {
+  configureBackButton,
+  configureMainButton,
+  hideBackButton,
+  hideMainButton,
+  triggerHaptic,
+} from '../utils/telegram';
+import { uploadReceiptToServer } from '../utils/api';
+import { ReceiptImage } from './ReceiptImage';
+
+export interface DebtFormSubmitPayload {
+  type: DebtType;
+  name: string;
+  phone: string;
+  debtorTelegramId?: string;
+  amount: number;
+  currency: Currency;
+  dueDate: string;
+  startDate: string;
+  isRecurring: boolean;
+  recurringInterval: 'monthly' | 'weekly';
+  recurringDayOfMonth: number;
+  notes: string;
+  receiptFileId?: string;
+  receiptCaption?: string;
+}
 
 interface DebtFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (debt: Omit<Debt, 'id' | 'repayments' | 'isSettled' | 'createdAt' | 'updatedAt'>) => void;
+  onSave: (debt: DebtFormSubmitPayload) => Promise<void> | void;
   initialData?: Debt | null;
   defaultCurrency: Currency;
+  defaultDirection?: DebtType;
 }
 
 export const DebtFormModal: React.FC<DebtFormModalProps> = ({
@@ -36,8 +61,9 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
   onSave,
   initialData,
   defaultCurrency,
+  defaultDirection = 'i_lent',
 }) => {
-  const [type, setType] = useState<DebtType>('i_lent');
+  const [type, setType] = useState<DebtType>(defaultDirection);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [debtorTelegramId, setDebtorTelegramId] = useState('');
@@ -48,21 +74,22 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurringDayOfMonth, setRecurringDayOfMonth] = useState<number>(1);
   const [notes, setNotes] = useState('');
-  const [receiptPhoto, setReceiptPhoto] = useState<string | undefined>(undefined);
+  const [receiptFileId, setReceiptFileId] = useState<string | undefined>(undefined);
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string | undefined>(undefined);
   const [receiptCaption, setReceiptCaption] = useState('');
+  const [isUploadingReceipt, setIsUploadingReceipt] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
-  // Helper to get formatted date string for presets
   const getDatePlusDays = (days: number): string => {
     const d = new Date();
     d.setDate(d.getDate() + days);
     return d.toISOString().split('T')[0];
   };
 
-  // Populate initial data when editing or opening
   useEffect(() => {
     if (initialData) {
       setType(initialData.type);
@@ -76,28 +103,89 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
       setIsRecurring(Boolean(initialData.isRecurring));
       setRecurringDayOfMonth(initialData.recurringDayOfMonth || 1);
       setNotes(initialData.notes || '');
-      setReceiptPhoto(initialData.receiptPhoto);
+      setReceiptFileId(initialData.receiptFileId);
+      setLocalPreviewUrl(undefined);
       setReceiptCaption(initialData.receiptCaption || '');
     } else {
-      // Default new form state
-      setType('i_lent');
+      setType(defaultDirection);
       setName('');
       setPhone('');
       setDebtorTelegramId('');
       setAmount('');
       setCurrency(defaultCurrency);
-      setDueDate(getDatePlusDays(7)); // default 1 week
+      setDueDate(getDatePlusDays(7));
       setStartDate(new Date().toISOString().split('T')[0]);
       setIsRecurring(false);
       setRecurringDayOfMonth(1);
       setNotes('');
-      setReceiptPhoto(undefined);
+      setReceiptFileId(undefined);
+      setLocalPreviewUrl(undefined);
       setReceiptCaption('');
     }
     setError(null);
-  }, [initialData, isOpen, defaultCurrency]);
+    setIsUploadingReceipt(false);
+    setIsSubmitting(false);
+  }, [initialData, isOpen, defaultCurrency, defaultDirection]);
 
-  // Wire Telegram WebApp MainButton and BackButton
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (isSubmitting || isUploadingReceipt) return;
+
+    if (!name.trim()) {
+      setError('Укажите имя клиента или поставщика');
+      triggerHaptic('error');
+      return;
+    }
+
+    const numericAmount = parseFloat(
+      amount
+        .trim()
+        .replace(/\s+/g, '')
+        .replace(/,/g, '.')
+        .replace(/(\d+(?:\.\d+)?)\s*(?:тыс\.?|к|k)/i, (_, digits) => String(parseFloat(digits) * 1000))
+        .replace(/[^\d.]/g, '')
+    );
+    if (Number.isNaN(numericAmount) || numericAmount <= 0) {
+      setError('Укажите корректную сумму больше нуля');
+      triggerHaptic('error');
+      return;
+    }
+
+    if (!dueDate) {
+      setError('Выберите дату планируемого возврата');
+      triggerHaptic('error');
+      return;
+    }
+
+    setError(null);
+    setIsSubmitting(true);
+    try {
+      await onSave({
+        type,
+        name: name.trim(),
+        phone: phone.trim(),
+        debtorTelegramId: debtorTelegramId.trim() || undefined,
+        amount: numericAmount,
+        currency,
+        dueDate,
+        startDate: startDate || new Date().toISOString().split('T')[0],
+        isRecurring,
+        recurringInterval: 'monthly',
+        recurringDayOfMonth,
+        notes: notes.trim(),
+        receiptFileId,
+        receiptCaption: receiptCaption.trim() || undefined,
+      });
+      triggerHaptic('success');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось сохранить запись');
+      triggerHaptic('error');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) {
       hideMainButton();
@@ -111,10 +199,10 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
     });
 
     configureMainButton({
-      text: initialData ? 'Сохранить изменения' : 'Создать запись о долге',
+      text: initialData ? 'Сохранить изменения' : 'Сохранить долг',
       color: type === 'i_lent' ? '#10b981' : '#f59e0b',
       onClick: () => {
-        handleSubmit();
+        void handleSubmit();
       },
     });
 
@@ -122,131 +210,103 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
       hideMainButton();
       hideBackButton();
     };
-  }, [isOpen, initialData, type, name, amount, dueDate, currency, phone, receiptPhoto, notes, receiptCaption]);
+  });
 
   if (!isOpen) return null;
 
-  // Compress and read image to base64
   const processImageFile = (file: File) => {
     if (!file.type.startsWith('image/')) {
-      setError('Пожалуйста, выберите файл изображения (JPG, PNG, WebP)');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 1200;
-        const MAX_HEIGHT = 1600;
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > MAX_WIDTH) {
-            height *= MAX_WIDTH / width;
-            width = MAX_WIDTH;
-          }
-        } else {
-          if (height > MAX_HEIGHT) {
-            width *= MAX_HEIGHT / height;
-            height = MAX_HEIGHT;
-          }
-        }
-
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
-          setReceiptPhoto(compressedDataUrl);
-          triggerHaptic('success');
-        }
-      };
-      img.src = e.target?.result as string;
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      processImageFile(file);
-    }
-  };
-
-  const handleSubmit = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-
-    if (!name.trim()) {
-      setError('Укажите имя человека или организацию');
-      triggerHaptic('error');
-      return;
-    }
-
-    const numericAmount = parseFloat(amount.replace(/\s+/g, '').replace(',', '.'));
-    if (isNaN(numericAmount) || numericAmount <= 0) {
-      setError('Укажите корректную сумму долга больше нуля');
-      triggerHaptic('error');
-      return;
-    }
-
-    if (!dueDate) {
-      setError('Выберите дату планируемого возврата');
-      triggerHaptic('error');
+      setError('Выберите изображение (JPG, PNG, WebP)');
       return;
     }
 
     setError(null);
-    triggerHaptic('success');
+    setIsUploadingReceipt(true);
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const img = new Image();
+      img.onload = async () => {
+        try {
+          const canvas = document.createElement('canvas');
+          const MAX_WIDTH = 1280;
+          const MAX_HEIGHT = 1600;
+          let { width, height } = img;
 
-    onSave({
-      type,
-      name: name.trim(),
-      phone: phone.trim(),
-      debtorTelegramId: debtorTelegramId.trim(),
-      amount: numericAmount,
-      currency,
-      dueDate,
-      startDate: startDate || new Date().toISOString().split('T')[0],
-      isRecurring,
-      recurringInterval: 'monthly',
-      recurringDayOfMonth,
-      notes: notes.trim(),
-      receiptPhoto,
-      receiptCaption: receiptCaption.trim(),
-    });
+          if (width > height && width > MAX_WIDTH) {
+            height *= MAX_WIDTH / width;
+            width = MAX_WIDTH;
+          } else if (height > MAX_HEIGHT) {
+            width *= MAX_HEIGHT / height;
+            height = MAX_HEIGHT;
+          }
 
-    onClose();
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas unavailable');
+
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          setLocalPreviewUrl(compressedDataUrl);
+
+          const uploadRes = await uploadReceiptToServer(
+            compressedDataUrl,
+            name.trim() ? `${name.trim()} ${amount ? `(${amount})` : ''}` : undefined
+          );
+          if (!uploadRes.ok || !uploadRes.fileId) {
+            throw new Error(uploadRes.error || 'Не удалось загрузить чек в Telegram');
+          }
+
+          setReceiptFileId(uploadRes.fileId);
+          triggerHaptic('success');
+        } catch (err) {
+          setLocalPreviewUrl(undefined);
+          setReceiptFileId(undefined);
+          setError(err instanceof Error ? err.message : 'Ошибка загрузки фото чека');
+          triggerHaptic('error');
+        } finally {
+          setIsUploadingReceipt(false);
+        }
+      };
+      img.src = ev.target?.result as string;
+    };
+    reader.readAsDataURL(file);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs transition-opacity animate-in fade-in duration-200">
-      <div 
-        className="w-full sm:max-w-lg bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-250"
-      >
-        {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              {initialData ? 'Редактировать долг' : 'Новая запись о долге'}
-            </h2>
-          </div>
+  const quickDates = [
+    { label: 'Завтра', days: 1 },
+    { label: 'Через 3 дня', days: 3 },
+    { label: 'Через неделю', days: 7 },
+    { label: 'Через месяц', days: 30 },
+  ];
 
+  const quickAmounts = [100, 500, 1000, 5000];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+      <div className="w-full sm:max-w-lg bg-[var(--app-surface)] rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 max-h-[92vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom duration-250">
+        {/* Drag Handle */}
+        <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-2.5 sm:hidden" />
+
+        {/* Header */}
+        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between shrink-0">
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+            {initialData ? 'Редактировать запись' : 'Быстрая запись у прилавка'}
+          </h2>
           <button
+            type="button"
             onClick={() => {
               triggerHaptic('light');
               onClose();
             }}
-            className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 flex items-center justify-center transition"
+            className="min-h-[40px] min-w-[40px] rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 flex items-center justify-center transition"
+            aria-label="Закрыть"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Scrollable Form Body */}
+        {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-4 pb-28 sm:pb-5">
           {error && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
@@ -255,50 +315,45 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
             </div>
           )}
 
-          {/* 1. Debt Type Switch */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Тип операции:
-            </label>
-            <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  setType('i_lent');
-                }}
-                className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                  type === 'i_lent'
-                    ? 'bg-emerald-500 text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                }`}
-              >
-                <ArrowDownLeft className="w-4 h-4 stroke-[2.5]" />
-                <span>Мне должны</span>
-              </button>
+          {/* 1. Direction Switch */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setType('i_lent');
+              }}
+              className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+                type === 'i_lent'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <ArrowDownLeft className="w-4 h-4 shrink-0" />
+              <span>Клиент (Мне должен)</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  setType('i_borrowed');
-                }}
-                className={`py-2.5 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                  type === 'i_borrowed'
-                    ? 'bg-amber-500 text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                }`}
-              >
-                <ArrowUpRight className="w-4 h-4 stroke-[2.5]" />
-                <span>Я должен</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('selection');
+                setType('i_borrowed');
+              }}
+              className={`min-h-[44px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition whitespace-nowrap ${
+                type === 'i_borrowed'
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <ArrowUpRight className="w-4 h-4 shrink-0" />
+              <span>Поставщик (Я должен)</span>
+            </button>
           </div>
 
-          {/* 2. Contact Name */}
+          {/* 2. Debtor Name */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Имя человека / Кому или От кого <span className="text-rose-500">*</span>
+              Имя клиента / Поставщик <span className="text-rose-500">*</span>
             </label>
             <div className="relative">
               <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -307,51 +362,16 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Например: Иван Иванов, Саша Коллега"
-                className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition"
+                placeholder="Например: Алишер, Сардор Опт"
+                className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
               />
             </div>
           </div>
 
-          {/* 3. Phone Number & Telegram ID */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Номер телефона
-              </label>
-              <div className="relative">
-                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+7 (999) 000-00-00"
-                  className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-                Telegram ID / Username (для авто-напоминаний)
-              </label>
-              <div className="relative">
-                <AtSign className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={debtorTelegramId}
-                  onChange={(e) => setDebtorTelegramId(e.target.value)}
-                  placeholder="Chat ID или @username"
-                  className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition font-mono text-xs"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* 4. Amount & Currency */}
+          {/* 3. Amount + Quick Increment Buttons (+100, +500, +1000, +5000) */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Сумма долга <span className="text-rose-500">*</span>
+              Сумма <span className="text-rose-500">*</span>
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
@@ -362,40 +382,37 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
                   required
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
-                  placeholder="0.00"
-                  className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-base font-bold text-slate-900 dark:text-slate-100 tabular-nums placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition"
+                  placeholder="0"
+                  className="w-full h-12 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-lg font-extrabold text-slate-900 dark:text-slate-100 tabular-nums placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition"
                 />
               </div>
-
-              {/* Currency Picker */}
               <select
                 value={currency}
                 onChange={(e) => {
                   triggerHaptic('selection');
                   setCurrency(e.target.value as Currency);
                 }}
-                className="h-11 px-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/30 shrink-0"
+                className="h-12 px-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold text-slate-900 dark:text-slate-100 shrink-0"
               >
                 {Object.values(CURRENCIES).map((c) => (
                   <option key={c.code} value={c.code}>
-                    {c.flag} {c.symbol} ({c.code})
+                    {c.symbol} {c.code}
                   </option>
                 ))}
               </select>
             </div>
 
-            {/* Quick Amount Helper Chips */}
-            <div className="flex items-center gap-1.5 mt-2 overflow-x-auto no-scrollbar py-0.5">
-              {[500, 1000, 3000, 5000, 10000, 20000].map((quick) => (
+            <div className="grid grid-cols-4 gap-2 mt-2">
+              {quickAmounts.map((quick) => (
                 <button
                   key={quick}
                   type="button"
                   onClick={() => {
                     triggerHaptic('light');
-                    const curr = parseFloat(amount.replace(/\s+/g, '')) || 0;
-                    setAmount((curr + quick).toString());
+                    const curr = parseFloat(amount.replace(/\s+/g, '').replace(',', '.')) || 0;
+                    setAmount(String(curr + quick));
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium hover:bg-slate-200 dark:hover:bg-slate-700 transition shrink-0"
+                  className="min-h-[40px] rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-slate-800 dark:text-slate-200 text-xs font-bold tabular-nums active:scale-95 transition whitespace-nowrap"
                 >
                   +{quick.toLocaleString('ru-RU')}
                 </button>
@@ -403,15 +420,11 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
             </div>
           </div>
 
-          {/* 5. Due Date (Дата возврата) */}
+          {/* 4. Due Date + Quick Chips (Завтра, Через 3 дня, Через неделю, Через месяц) */}
           <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Дата возврата <span className="text-rose-500">*</span>
-              </label>
-              <span className="text-[11px] text-slate-400">Когда нужно вернуть</span>
-            </div>
-
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+              Срок возврата <span className="text-rose-500">*</span>
+            </label>
             <div className="relative">
               <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -419,110 +432,88 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
                 required
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
-                className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition"
+                className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               />
             </div>
 
-            {/* Quick date preset buttons */}
-            <div className="flex items-center gap-1.5 mt-2 overflow-x-auto no-scrollbar py-0.5">
-              {[
-                { label: 'Через 3 дня', days: 3 },
-                { label: 'Через 7 дней', days: 7 },
-                { label: 'Через 14 дней', days: 14 },
-                { label: 'Через месяц', days: 30 },
-              ].map((preset) => (
-                <button
-                  key={preset.days}
-                  type="button"
-                  onClick={() => {
-                    triggerHaptic('selection');
-                    setDueDate(getDatePlusDays(preset.days));
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-medium hover:bg-slate-200 dark:hover:bg-slate-700 transition shrink-0"
-                >
-                  {preset.label}
-                </button>
-              ))}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-2">
+              {quickDates.map((preset) => {
+                const targetDate = getDatePlusDays(preset.days);
+                const isSelected = dueDate === targetDate;
+                return (
+                  <button
+                    key={preset.days}
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setDueDate(targetDate);
+                    }}
+                    className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold transition whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* 6. Recurring Debt (Повторяющийся долг: Аренда, Подписки) */}
-          <div className="p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/40 space-y-2.5 shadow-2xs">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                  <RotateCw className="w-3.5 h-3.5" />
-                </div>
-                <div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                    Регулярный долг (Аренда, подписки)
-                  </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                    Автоматическое начисление долга каждый месяц
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('selection');
-                  setIsRecurring(!isRecurring);
-                }}
-                className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 ${
-                  isRecurring ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
-                }`}
-              >
-                <div
-                  className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                    isRecurring ? 'translate-x-5' : 'translate-x-0'
-                  }`}
+          {/* 5. Phone & Debtor Telegram ID */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Телефон (Telegram / WhatsApp)
+              </label>
+              <div className="relative">
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+7 (999) 000-00-00"
+                  className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
                 />
-              </button>
+              </div>
             </div>
 
-            {isRecurring && (
-              <div className="pt-2 border-t border-emerald-200/50 dark:border-emerald-800/50 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-slate-600 dark:text-slate-300 font-medium">
-                  Начислять новый долг:
-                </span>
-                <select
-                  value={recurringDayOfMonth}
-                  onChange={(e) => {
-                    triggerHaptic('selection');
-                    setRecurringDayOfMonth(parseInt(e.target.value, 10));
-                  }}
-                  className="h-8 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-slate-900 dark:text-slate-100 font-bold text-xs shadow-2xs focus:outline-none"
-                >
-                  <option value={1}>1-го числа каждого месяца</option>
-                  <option value={5}>5-го числа каждого месяца</option>
-                  <option value={10}>10-го числа каждого месяца</option>
-                  <option value={15}>15-го числа каждого месяца</option>
-                  <option value={20}>20-го числа каждого месяца</option>
-                  <option value={25}>25-го числа каждого месяца</option>
-                </select>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                Telegram ID (авто-напоминания)
+              </label>
+              <div className="relative">
+                <AtSign className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={debtorTelegramId}
+                  onChange={(e) => setDebtorTelegramId(e.target.value)}
+                  placeholder="Числовой ID (опц.)"
+                  className="w-full h-11 pl-9 pr-3 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                />
               </div>
-            )}
+            </div>
           </div>
 
-          {/* 6. Receipt Photo Attachment (Фотография чека / расписки) */}
-          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
+          {/* 6. Receipt Photo (Stored in Telegram via file_id, NOT base64 in DB) */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-3">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <Receipt className="w-4 h-4 text-sky-500" />
-                <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                  Фотография чека / расписки
-                </span>
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                <Receipt className="w-4 h-4 text-blue-500" />
+                <span>Фото чека / накладной</span>
               </div>
-              <span className="text-[10px] text-slate-400">Опционально</span>
+              <span className="text-[11px] text-slate-400">Облако Telegram</span>
             </div>
 
-            {/* Hidden file inputs */}
             <input
               type="file"
               ref={fileInputRef}
               accept="image/*"
-              onChange={handleFileChange}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) processImageFile(file);
+              }}
               className="hidden"
             />
             <input
@@ -530,48 +521,55 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
               ref={cameraInputRef}
               accept="image/*"
               capture="environment"
-              onChange={handleFileChange}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) processImageFile(file);
+              }}
               className="hidden"
             />
 
-            {receiptPhoto ? (
+            {isUploadingReceipt ? (
+              <div className="py-6 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                <span>Сохранение чека в Telegram...</span>
+              </div>
+            ) : receiptFileId || localPreviewUrl ? (
               <div className="space-y-2">
-                <div className="relative group rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-                  <img
-                    src={receiptPhoto}
+                <div className="relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <ReceiptImage
+                    fileId={receiptFileId}
+                    fallbackUrl={localPreviewUrl}
                     alt="Прикрепленный чек"
-                    className="w-full max-h-48 object-contain bg-slate-100 dark:bg-slate-950 p-2"
+                    className="w-full max-h-44 object-contain bg-slate-100 dark:bg-slate-950 p-1.5"
                   />
                   <div className="absolute top-2 right-2 flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        triggerHaptic('impact');
-                        fileInputRef.current?.click();
-                      }}
-                      className="px-2 py-1 rounded-lg bg-black/70 hover:bg-black text-white text-[10px] font-medium backdrop-blur-xs transition"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium"
                     >
                       Заменить
                     </button>
                     <button
                       type="button"
                       onClick={() => {
-                        triggerHaptic('error');
-                        setReceiptPhoto(undefined);
+                        triggerHaptic('warning');
+                        setReceiptFileId(undefined);
+                        setLocalPreviewUrl(undefined);
                       }}
-                      className="w-7 h-7 rounded-lg bg-rose-600/90 hover:bg-rose-600 text-white flex items-center justify-center transition"
+                      className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center"
+                      aria-label="Удалить фото"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
-
                 <input
                   type="text"
                   value={receiptCaption}
                   onChange={(e) => setReceiptCaption(e.target.value)}
-                  placeholder="Примечание к чеку (например: Чек из кафе, перевод Т-Банк)"
-                  className="w-full h-9 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-sky-500"
+                  placeholder="Подпись к чеку (например: Краска + валики)"
+                  className="w-full h-9 px-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100"
                 />
               </div>
             ) : (
@@ -582,33 +580,80 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
                     triggerHaptic('light');
                     cameraInputRef.current?.click();
                   }}
-                  className="py-3 px-3 rounded-xl border border-dashed border-sky-300 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/20 hover:bg-sky-50 text-sky-700 dark:text-sky-300 flex flex-col items-center justify-center gap-1 transition active:scale-98"
+                  className="min-h-[64px] px-3 rounded-xl border border-dashed border-blue-300 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/20 text-blue-700 dark:text-blue-300 flex flex-col items-center justify-center gap-1 transition active:scale-98"
                 >
-                  <Camera className="w-5 h-5 text-sky-500" />
-                  <span className="text-xs font-semibold">Сделать снимок</span>
-                  <span className="text-[10px] text-slate-400">Камера смартфона</span>
+                  <Camera className="w-4 h-4" />
+                  <span className="text-xs font-semibold">Сфотографировать</span>
                 </button>
-
                 <button
                   type="button"
                   onClick={() => {
                     triggerHaptic('light');
                     fileInputRef.current?.click();
                   }}
-                  className="py-3 px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex flex-col items-center justify-center gap-1 transition active:scale-98"
+                  className="min-h-[64px] px-3 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 flex flex-col items-center justify-center gap-1 transition active:scale-98"
                 >
-                  <Upload className="w-5 h-5 text-slate-500" />
-                  <span className="text-xs font-semibold">Загрузить файл</span>
-                  <span className="text-[10px] text-slate-400">Галерея или фото</span>
+                  <Upload className="w-4 h-4" />
+                  <span className="text-xs font-semibold">Из галереи</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* 7. Notes / Comment */}
+          {/* 7. Recurring Toggle */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <RotateCw className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    Регулярный платёж (Аренда)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Автоматически создавать каждый месяц
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setIsRecurring(!isRecurring);
+                }}
+                className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 ${
+                  isRecurring ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+                aria-label="Переключить регулярный платеж"
+              >
+                <div
+                  className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                    isRecurring ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+            {isRecurring && (
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-700 text-xs">
+                <span className="text-slate-600 dark:text-slate-300">День месяца:</span>
+                <select
+                  value={recurringDayOfMonth}
+                  onChange={(e) => setRecurringDayOfMonth(parseInt(e.target.value, 10))}
+                  className="h-9 px-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+                >
+                  {[1, 5, 10, 15, 20, 25].map((day) => (
+                    <option key={day} value={day}>
+                      {day}-го числа
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* 8. Notes */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
-              Примечание или комментарий
+              Заметка (товар, условия)
             </label>
             <div className="relative">
               <FileText className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
@@ -616,25 +661,29 @@ export const DebtFormModal: React.FC<DebtFormModalProps> = ({
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="Например: на покупку техники, вернуть на карту Сбера..."
-                className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500 transition resize-none"
+                placeholder="Например: 2 мешка цемента, саморезы..."
+                className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 resize-none"
               />
             </div>
           </div>
 
-          {/* Submit button for desktop or fallback when Telegram MainButton is not visible */}
-          <div className="pt-2">
-            <button
-              type="submit"
-              className={`w-full h-12 rounded-2xl text-white font-bold text-sm shadow-md transition active:scale-[0.99] flex items-center justify-center gap-2 ${
-                type === 'i_lent'
-                  ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20'
-                  : 'bg-amber-600 hover:bg-amber-700 shadow-amber-500/20'
-              }`}
-            >
-              <span>{initialData ? 'Сохранить изменения' : 'Создать запись о долге'}</span>
-            </button>
-          </div>
+          {/* Submit CTA */}
+          <button
+            type="submit"
+            disabled={isSubmitting || isUploadingReceipt}
+            className={`w-full min-h-[48px] rounded-2xl text-white font-bold text-sm transition active:scale-[0.98] disabled:opacity-50 flex items-center justify-center gap-2 ${
+              type === 'i_lent' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-amber-600 hover:bg-amber-700'
+            }`}
+          >
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Сохранение...</span>
+              </>
+            ) : (
+              <span>{initialData ? 'Сохранить изменения' : 'Сохранить долг'}</span>
+            )}
+          </button>
         </form>
       </div>
     </div>

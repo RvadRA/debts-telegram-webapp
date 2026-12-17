@@ -33,7 +33,8 @@ export function formatPhone(phone: string): string {
 
 export function calculateRemaining(debt: Debt): number {
   if (debt.isSettled) return 0;
-  const totalRepaid = debt.repayments.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+  const repaymentsSum = debt.repayments.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0);
+  const totalRepaid = Math.max(repaymentsSum, Number(debt.paidAmount || 0));
   const remaining = Math.max(0, debt.amount - totalRepaid);
   return remaining;
 }
